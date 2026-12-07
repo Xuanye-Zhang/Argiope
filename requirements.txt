@@ -1,0 +1,11 @@
+# Direct runtime dependencies. Requires Python 3.11 or 3.12 (numpy 2.4 needs >= 3.11; torch 2.5.1
+# has no 3.13 wheels). Install the PyTorch build for your platform first (see README).
+# tensorboard backs torch.utils.tensorboard; Pillow is required by torchvision.
+torch==2.5.1
+torchvision==0.20.1
+numpy==2.4.6
+Pillow==13.0.0
+PyYAML==6.0.4
+tensorboard==2.21.0
+tqdm==4.70.1
+colorlog==6.12.0

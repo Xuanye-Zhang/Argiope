@@ -1,0 +1,84 @@
+# Defaults for the single-treatment runner. CLI arguments override `run` values.
+# N = size^2, f = floor((N - 1)/3); local tree bounds use the method threshold.
+run:
+  size: null
+  structure: null
+  method: null
+  attack: null
+  training_seed: 1
+  tree_seed: 1234
+  k: null # Multi-Krum selection count; m denotes tree fanout in the paper.
+  rounds: 100
+  local_epochs: 2
+  batch_size: 64
+  lr: 0.1
+  momentum: 0.9
+  weight_decay: 0.0005
+  poisoning_proportion: 1.0
+  target_label: 8
+  device: cuda
+  distance_device: cuda
+  cpu_threads: 8
+  workers: 15 # client training processes; results do not depend on it
+  data_dir: null
+  output: null
+  smoke: false
+  resource_check: null # strict | warn; null means strict, or warn with smoke
+  worker_host_headroom_gib: 48.0 # RAM reserved for the client processes (sized on paper testbed)
+  worker_gpu_headroom_gib: 40.0 # GPU memory reserved for the client processes
+
+# Effective historical FL settings. Dynamic N, f, topology, and paths are filled
+# by build_job and recorded verbatim in generated_config.yaml for each run.
+training:
+  task: CifarFed
+  synthesizer: Pattern
+  pretrained: false
+  data_path: null
+  batch_size: 64
+  test_batch_size: 100
+  lr: 0.1
+  momentum: 0.9
+  decay: 0.0005
+  optimizer: SGD
+  epochs: 100
+  start_epoch: 1
+  max_batch_id: null
+  random_seed: 1
+  deterministic_training: true
+  progress: false
+  save_on_epochs: []
+  save_model: true
+  log: true
+  tb: true
+  report_train_loss: false
+  transform_train: true
+  fl: true
+  num_clients_total: null
+  clients_per_round: null
+  fl_local_epochs: 2
+  fl_eta: 1
+  fl_sample_dirichlet: false
+  fl_diff_privacy: false
+  fl_number_of_adversaries: null
+  fl_single_epoch_attack: null
+  fl_weight_scale: 1
+  loss_balance: MGDA
+  mgda_normalize: none
+  loss_tasks: [backdoor, normal]
+  aggregation_num_byzantine: null
+  aggregator_attack: none
+  aggregation: null
+  protocol: null
+  name: cifar10
+  device: cuda
+  aggregation_device: cpu
+  distance_device: cuda
+  resume_model: null
+  backdoor_label: 8
+  poisoning_proportion: 1.0
+  backdoor_dynamic_position: false
+  scheduler: false
+  loss_threshold: null
+  clip_batch: null
+  switch_to_eval: null
+  alternating_attack: null

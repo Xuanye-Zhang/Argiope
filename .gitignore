@@ -1,0 +1,36 @@
+# Python and virtual environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+.env
+.env.*
+
+# Build and IDE files
+build/
+dist/
+*.egg-info/
+.ipynb_checkpoints/
+.vscode/
+.idea/
+.DS_Store
+
+# Datasets and generated experiment artifacts
+/data/
+/.data/
+/datasets/
+/results/
+/runs/
+/logs/
+/checkpoints/
+/outputs/
+/tensorboard/
+events.out.tfevents.*
+*.pt
+*.pth
+*.pth.tar
+*.ckpt
+*.onnx

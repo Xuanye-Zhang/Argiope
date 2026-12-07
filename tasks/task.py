@@ -92,7 +92,8 @@ class Task:
             logger.info(f'Resuming training from {self.params.resume_model}')
             loaded_params = torch.load(f"saved_models/"
                                        f"{self.params.resume_model}",
-                                    map_location=torch.device('cpu'))
+                                       map_location=torch.device('cpu'),
+                                       weights_only=True)
             self.model.load_state_dict(loaded_params['state_dict'])
             # Checkpoints store the epoch that has already completed. Resume
             # from the following epoch so it is not trained twice.

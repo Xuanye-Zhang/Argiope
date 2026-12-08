@@ -1,5 +1,8 @@
 '''ResNet in PyTorch.
 
+Adapted from https://github.com/kuangliu/pytorch-cifar
+(Copyright (c) 2017 liukuang, MIT License; see THIRD_PARTY_LICENSES).
+
 Reference:
 [1] Kaiming He, Xiangyu Zhang, Shaoqing Ren, Jian Sun
     Deep Residual Learning for Image Recognition. arXiv:1512.03385

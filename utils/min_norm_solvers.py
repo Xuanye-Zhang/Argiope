@@ -1,3 +1,5 @@
+# Adapted from https://github.com/intel-isl/MultiObjectiveOptimization
+# (Copyright (c) 2018 Ozan Sener, MIT License; see THIRD_PARTY_LICENSES).
 import numpy as np
 import torch
 

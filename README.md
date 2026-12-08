@@ -92,9 +92,7 @@ Each run writes to a fresh `--output` directory: `round_metrics.jsonl` (per-roun
 - `tasks/`, `models/`, `synthesizers/`, `losses/`, `attack.py`, `helper.py`, `training.py`: CIFAR-10 federated training and the backdoor attack
 - `utils/`: speed benchmark, run utilities, parallel client training
 - `scripts/`, `configs/`, `tests/`
-- `sui_analysis/`: Rust tool for the Sui case study (see above)
-
-[docs/PAPER_CODE_MAP.md](docs/PAPER_CODE_MAP.md) lists which file implements which part of the paper.
+- `sui_analysis/`: Rust tool for the Sui case study
 
 ## Citation
 

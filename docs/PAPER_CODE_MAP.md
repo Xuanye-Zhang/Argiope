@@ -16,8 +16,9 @@ Rough map from the paper to the code. Only the parts released here: the resilien
 | CIFAR-10, ResNet-18 | `tasks/fl/cifarfed_task.py`, `models/resnet_cifar.py` |
 | Backdoor trigger and loss | `synthesizers/pattern_synthesizer.py`, `attack.py`, `losses/loss_functions.py` |
 | Accuracy / ASR summary | `scripts/summarize_cifar10.py` |
+| Sui consensus block statistics | `sui_analysis/` |
 | Training loop, parallel clients | `scripts/run_cifar10.py`, `utils/argiope_runtime.py`, `utils/parallel_clients.py` |
 
 In the code, `m` on `MultiKrum` (and `multi_krum_m`, `aggregation_multi_krum_m`) is the Multi-Krum selection count k, not the fan-out m.
 
-The DAG consensus, random beacon, signatures and slashing (Sec. 4.1, 4.5, 4.6) and the Sui latency replay (Sec. 5.4) are not in this repository.
+The DAG consensus, random beacon, signatures and slashing (Sec. 4.1, 4.5, 4.6) and the Sui latency replay (Sec. 5.4) are not in this repository; `sui_analysis/` only has the block statistics tool.

@@ -2,7 +2,7 @@
 
 This repository contains the code for our paper "Argiope: Scalable and Accountable Robust Aggregation for Federated Learning without a Trusted Aggregator" (under anonymous review).
 
-Argiope runs a robust aggregation rule (Krum, Multi-Krum, NNM with trimmed mean) over a random tree of participants instead of over all N updates at once. The code here covers the resilience computation, the aggregation speed benchmark and the CIFAR-10 backdoor experiments. The tree is simulated locally and sequentially. The distributed protocol (consensus, random beacon, signatures) and the Sui latency replay are not part of this release.
+Argiope runs a robust aggregation rule (Krum, Multi-Krum, NNM with trimmed mean) over a random tree of participants instead of over all N updates at once. The code here covers the resilience computation, the aggregation speed benchmark and the CIFAR-10 backdoor experiments. The tree is simulated locally and sequentially. The distributed protocol (consensus, random beacon, signatures) and the Sui latency replay are not part of this release. `sui_analysis/` is a separate Rust tool that reads a Sui (Mysticeti) consensus database and computes per-block size and reference overhead statistics for the Sui case study; it needs that database and is independent of the Python code.
 
 ## Installation
 
@@ -92,6 +92,7 @@ Each run writes to a fresh `--output` directory: `round_metrics.jsonl` (per-roun
 - `tasks/`, `models/`, `synthesizers/`, `losses/`, `attack.py`, `helper.py`, `training.py`: CIFAR-10 federated training and the backdoor attack
 - `utils/`: speed benchmark, run utilities, parallel client training
 - `scripts/`, `configs/`, `tests/`
+- `sui_analysis/`: Rust tool for the Sui case study (see above)
 
 [docs/PAPER_CODE_MAP.md](docs/PAPER_CODE_MAP.md) lists which file implements which part of the paper.
 

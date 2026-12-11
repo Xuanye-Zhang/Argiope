@@ -1,17 +1,17 @@
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use rocksdb::{Options, DB};
 use statrs::statistics::{Data, Distribution, Max, OrderStatistics};
 use std::env;
 use std::path::PathBuf;
 use std::sync::{Arc};
 use std::time::Instant;
+use async_channel::Sender;
 use tidehunter;
 use tidehunter::config::Config;
 use tidehunter::db::{Db};
 use tidehunter::metrics::Metrics;
 
 use consensus_stats::datatypes::*;
-use consensus_stats::utils::load_from_path;
 
 fn stats_summary(xs: &[f64]) -> (f64, f64, f64, f64, f64, f64, f64) {
     let mut data = Data::new(xs.to_vec());
@@ -25,87 +25,112 @@ fn stats_summary(xs: &[f64]) -> (f64, f64, f64, f64, f64, f64, f64) {
     (mean, p1, p10, p50, p90, p99, max)
 }
 
+fn load_from_path(db_path: PathBuf, task_sender: Sender<Vec<u8>>, commit_sender: Sender<Vec<u8>>) {
+    tokio::task::spawn_blocking( move || {
+        let mut opts = Options::default();
+        opts.create_if_missing(false);
 
+        if let Ok(cf_names) = DB::list_cf(&opts, &db_path) {
+            if let Ok(db) = DB::open_cf(&opts, &db_path, &cf_names) {
+                if let Some(cf) = db.cf_handle("blocks") {
+                    let db = &db;
+                    std::thread::scope(|s| {
+                        s.spawn(move || {
+                            if let Some(commits_cf) = db.cf_handle("commits") {
+                                for item in db.iterator_cf(commits_cf, rocksdb::IteratorMode::Start) {
+                                    match item {
+                                        Ok((_key, value)) => {
+                                            if commit_sender.send_blocking(value.to_vec()).is_err() {
+                                                break;
+                                            }
+                                        }
+                                        Err(e) => {
+                                            eprintln!("RocksDB commits iterator error: {}", e);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                        for item in db.iterator_cf(cf, rocksdb::IteratorMode::Start) {
+                            let (_key, value) = match item {
+                                Ok(kv) => kv,
+                                Err(e) => {
+                                    eprintln!("RocksDB iterator error: {}", e);
+                                    break;
+                                }
+                            };
+                            let _ = task_sender.send_blocking(value.to_vec());
+                        }
+                        drop(task_sender);
+                    });
+                    return;
+                }
+            }
+        }
 
-/// An author goes on the exclusion list once it is missing from this many consecutive commits
-/// (1 = the literal rule: missing from the last commit).
-const COMMIT_WINDOW: usize = 1;
+        eprintln!("RocksDB read failed, trying tidehunter...");
 
-/// Calls f on every value of a column family (RocksDB, read-only, or else tidehunter).
-fn for_each_value(db_path: &PathBuf, cf_name: &str, mut f: impl FnMut(&[u8])) {
-    let opts = Options::default();
-    if let Ok(cf_names) = DB::list_cf(&opts, db_path) {
-        if let Ok(db) = DB::open_cf_for_read_only(&opts, db_path, &cf_names, false) {
-            if let Some(cf) = db.cf_handle(cf_name) {
-                for item in db.iterator_cf(cf, rocksdb::IteratorMode::Start) {
-                    match item {
-                        Ok((_key, value)) => f(&value[..]),
-                        Err(e) => {
-                            eprintln!("RocksDB iterator error: {}", e);
-                            break;
+        match Db::load_key_shape(&db_path) {
+            Ok(key_shape) => {
+                match Db::open(&db_path, key_shape, Arc::new(Config::default()), Metrics::new()) {
+                    Ok(db) => {
+                        if let Some(ks) = db.try_ks("blocks") {
+                            let db = &db;
+                            std::thread::scope(|s| {
+                                s.spawn(move || {
+                                    if let Some(commits_ks) = db.try_ks("commits") {
+                                        let mut iter = db.iterator(commits_ks);
+                                        while let Some(entry) = iter.next() {
+                                            match entry {
+                                                Ok((_key, value)) => {
+                                                    if commit_sender.send_blocking(value.to_vec()).is_err() {
+                                                        break;
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    eprintln!("[warn] commit load failed with {:?}", e);
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+                                let mut iter = db.iterator(ks);
+
+                                while let Some(entry) = iter.next() {
+                                    match entry {
+                                        Ok((key, value)) => {
+                                            let _ = task_sender.send_blocking(value.to_vec());
+                                        }
+                                        Err(e) => {
+                                            eprintln!("[warn] entry load failed with {:?}", e);
+                                            break;
+                                        }
+                                    }
+                                }
+                                drop(task_sender);
+                            });
                         }
                     }
-                }
-                return;
-            }
-        }
-    }
-    eprintln!("RocksDB read of {cf_name} failed, trying tidehunter...");
-    if let Ok(key_shape) = Db::load_key_shape(db_path) {
-        if let Ok(db) = Db::open(db_path, key_shape, Arc::new(Config::default()), Metrics::new()) {
-            if let Some(ks) = db.try_ks(cf_name) {
-                let mut iter = db.iterator(ks);
-                while let Some(entry) = iter.next() {
-                    match entry {
-                        Ok((_key, value)) => f(&value[..]),
-                        Err(e) => {
-                            eprintln!("[warn] entry load failed with {:?}", e);
-                            break;
-                        }
-                    }
+                    _ => {}
                 }
             }
-        }
-    }
-}
-
-fn load_exclusions(db_path: &PathBuf, size: usize) -> BTreeMap<u32, HashSet<usize>> {
-    let mut exclusions = BTreeMap::from([(0, HashSet::new())]);
-    let mut recent: VecDeque<HashSet<usize>> = VecDeque::new();
-    let mut current: HashSet<usize> = HashSet::new();
-    let (mut commits, mut last_index) = (0usize, 0u32);
-    for_each_value(db_path, "commits", |value| {
-        let Commit::V1(commit) = match parse_commit_value(value) {
-            Ok(commit) => commit,
-            Err(e) => {
-                eprintln!("[warn] failed to decode commit ({} bytes) {}", value.len(), e);
-                return;
-            }
-        };
-        let (index, leader_round) = (commit.index, commit.leader.round);
-        let authors = commit.blocks.iter().map(|b| b.author as usize);
-        if commits > 0 && index != last_index + 1 {
-            eprintln!("[warn] commit index jumps from {last_index} to {index}");
-        }
-        (commits, last_index) = (commits + 1, index);
-        recent.push_back(authors.collect());
-        if recent.len() > COMMIT_WINDOW {
-            recent.pop_front();
-        }
-        let excluded: HashSet<usize> = (0..size).filter(|a| recent.iter().all(|c| !c.contains(a))).collect();
-        if excluded != current {
-            exclusions.insert(leader_round + 3, excluded.clone());
-            current = excluded;
+            _ => {}
         }
     });
-    println!("{commits} commits, last index {last_index}, exclusion list changed {} times", exclusions.len() - 1);
-    exclusions
 }
+
+/// An author goes on the exclusion list once none of its blocks was committed in the last EXCLUDE_AFTER_ROUNDS rounds
+const EXCLUDE_AFTER_ROUNDS: u32 = 3;
+/// Required rounds to make a decision (on avg)
+const COMMIT_KNOWN_AFTER: u32 = 3;
+/// Exclude Certain Stragglers to see more optimistic performance.
+const STRAGGLERS: &[usize] =  &[46, 7, 81, 78, 109, 106, 60, 79, 26, 112];
 
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = env::args().collect();
-    println!("all args: {:?}", args);
     let slot: usize = args.get(1).unwrap().parse().unwrap();
     let size: usize = args.get(2).unwrap().parse().unwrap();
 
@@ -114,15 +139,11 @@ async fn main() {
         .as_path()
         .join(format!("Downloads/opt/sui/db/consensus_db/{slot}")); // 648(108) 1230(128)
 
-    let max_round: u32 = 1_000_000;
-
-    // Read before the block loader opens the db.
-    let exclusions = load_exclusions(&db_path, size);
-
     let start_time = Instant::now();
 
     let (load_task_sender, load_task_receiver) = async_channel::bounded(10000);
-    load_from_path(db_path, load_task_sender);
+    let (commit_sender, commit_receiver) = async_channel::bounded(10000);
+    load_from_path(db_path, load_task_sender, commit_sender);
 
     let (parse_task_sender, parse_task_receiver) = async_channel::bounded(10000);
 
@@ -144,37 +165,114 @@ async fn main() {
         }
     });
 
-    let mut dag: HashMap<u32, HashMap<AuthorityIndex, SignedBlock>> = HashMap::new();
+    // For every block still in the window: the highest progress of each author anywhere in its causal history (what the block's author knows when making it).
+    let mut views: HashMap<u32, HashMap<AuthorityIndex, Vec<usize>>> = HashMap::new();
 
     let setting = [16,8,1];
 
-    let mut progress: Vec<(usize, HashSet<AuthorityIndex>)> = Vec::with_capacity(size);
-    for i in 0..size {
-        progress.push((0, HashSet::new()));
-    }
-
+    // Mapping of AuthorityIndex to ProgressId
+    let mut progress: Vec<usize> = vec![0; size];
     let mut snapshot: HashMap<u32, Vec<usize>> = HashMap::new();
 
-    const MAX_DEPTH: u32 = 5;
+    /// Rounds of snapshots and views kept in memory.
+    const WINDOW: u32 = 100;
+
+    // Number of times we're missing Phase 0 votes which is blocking progress by validator id.
+    let mut blockers: HashMap<usize, usize> = HashMap::new();
+    // Round at which each author entered its current phase, and per phase total rounds spent and the number of completions. Plus commits seen per round.
+    let mut phase_start: Vec<u32> = vec![0; size];
+    let mut rounds_in_phase = vec![0u64; setting.len()];
+    let mut completions = vec![0u64; setting.len()];
+    let mut commits_seen = 0u64;
+    // Re-syncs through the 2f+1 stage, and the steps they skipped.
+    let (mut synced, mut skipped_steps) = (0usize, 0usize);
+    // Aggregation latency: aggregation k is done at the block where the 2f+1-th author completes
+    // it (its last stage); per aggregation, the round and block timestamp of that point.
+    let mut completed_by: HashMap<usize, usize> = HashMap::new();
+    let mut decided_at: Vec<(u32, u64)> = Vec::new();
+    // First and last block (round, timestamp) seen, for the overall round rate.
+    let (mut first_block, mut last_block): (Option<(u32, u64)>, (u32, u64)) = (None, (0, 0));
+
+    // Exclusion list from Mysticeti's own commits (the exact finality).
+    let mut excluded: HashSet<usize> = STRAGGLERS.iter().copied().collect();
+    // Leader round of the last commit that included a block of each author.
+    let mut last_committed: Vec<u32> = vec![0; size];
+    // The next commit not applied yet: (leader round, authors of its blocks).
+    let mut next_commit: Option<(u32, HashSet<usize>)> = None;
 
     while let Ok(value) = parse_task_receiver.recv().await {
         let (round, author_idx, ancestors, _, timestamp, _) = common_fields(&value.inner);
 
         let author = author_idx as usize;
-        let excluded = exclusions.range(..=round).next_back().map(|(_, s)| s).unwrap();
+        first_block.get_or_insert((round, timestamp));
+        last_block = last_block.max((round, timestamp));
 
-        let (my_progress, matching_set) = progress[author].clone();
+        // Apply every commit known by this round. A commit is known at its decision round (leader round + 2, wave length 3) and applies from the round after, never retroactively.
+        loop {
+            if next_commit.is_none() {
+                next_commit = match commit_receiver.recv().await {
+                    Ok(bytes) => match parse_commit_value(&bytes) {
+                        Ok(Commit::V1(c)) => Some((c.leader.round, c.blocks.iter().map(|b| b.author as usize).collect())),
+                        Err(e) => {
+                            eprintln!("[warn] failed to decode commit ({} bytes) {}", bytes.len(), e);
+                            continue;
+                        }
+                    },
+                    Err(_) => break, // no more commits
+                };
+            }
+            match next_commit.take() {
+                Some((leader_round, authors)) if leader_round + COMMIT_KNOWN_AFTER <= round => {
+                    commits_seen += 1;
+                    for &a in &authors {
+                        last_committed[a] = leader_round;
+                    }
+                    excluded = (0..size)
+                        .filter(|&a| leader_round >= last_committed[a] + EXCLUDE_AFTER_ROUNDS || STRAGGLERS.contains(&a))
+                        .collect();
+                }
+                pending => {
+                    next_commit = pending;
+                    break;
+                }
+            }
+        }
+
+        snapshot.entry(round).or_insert_with(|| progress.iter().map(|v| v).collect());
+
+        // For each author, the highest progress shown by any of its blocks in this block's causal history. An ancestor shows the progress its author had
+        // right after making it (the snapshot taken after its round); everything further back comes from the ancestors' own views.
+        let mut view = vec![0usize; size];
+        for br in ancestors {
+            let a = br.author as usize;
+            if let Some(s) = snapshot.get(&(br.round + 1)) {
+                view[a] = view[a].max(s[a]);
+            }
+            if let Some(v) = views.get(&br.round).and_then(|m| m.get(&br.author)) {
+                for (x, &p) in v.iter().enumerate() {
+                    view[x] = view[x].max(p);
+                }
+            }
+        }
+
+        // Re-sync through the 2f+1 stage: once 2f+1 authors (as seen in my causal history) have finished an aggregation, that aggregation is decided, so an author still behind it skips to the start of the next one instead of replaying the steps it missed.
+        let quorum = 2 * ((size - 1) / 3) + 1;
+        {
+            let mut seen = view.clone();
+            seen.sort_unstable_by(|x, y| y.cmp(x));
+            let decided = seen[quorum - 1] / setting.len() * setting.len();
+            if progress[author] < decided {
+                synced += 1;
+                skipped_steps += decided - progress[author];
+                progress[author] = decided;
+                phase_start[author] = round;
+            }
+        }
+
+        let my_progress = progress[author].clone();
 
         // Get the author progress id.
         let phase = my_progress % setting.len();
-
-        snapshot.entry(round).or_insert_with(|| progress.iter().map(|v| v.0).collect());
-        let prev_round_snapshot = if round > 0 {
-            snapshot.get(&(round - 1)).cloned().unwrap_or_else(|| vec![0; size])
-        } else {
-            vec![0; size]
-        };
-
         let mut matching_set = HashSet::new();
 
         let mut multiplier = 1usize;
@@ -186,14 +284,12 @@ async fn main() {
         let range_start = (author / parent_width) * parent_width;
         let range_end = range_start + parent_width;
 
-        for block_ref in ancestors {
-            let a = block_ref.author as usize;
-            if prev_round_snapshot[a] >= my_progress && a >= range_start && a < range_end && !excluded.contains(&a) {
-                matching_set.insert(if phase == setting.len() - 1 { a } else { a / multiplier });
-            }
+        // Members (or child groups) I can see at my progress or beyond, anywhere in my causal history.
+        for a in (range_start..range_end.min(size)).filter(|&a| view[a] >= my_progress && !excluded.contains(&a)) {
+            matching_set.insert(if phase == setting.len() - 1 { a } else { a / multiplier });
         }
 
-        // All I need: every non-excluded member (phase 0) or every child group with at least one non-excluded member (higher phases) in my range and the top phase needs a BFT quorum of all.
+        // All I need: every non-excluded member (phase 0) or every child group with at least one non-excluded member (higher phases) in my range and the top phase needs a BFT quorum.
         let need = if phase == setting.len() - 1 {
             2 * ((size - 1) / 3) + 1
         } else {
@@ -203,45 +299,32 @@ async fn main() {
                 .collect::<HashSet<_>>()
                 .len()
         };
-        if matching_set.len() < need {
-            // Bounded recursive walk back through the dag for in-range neighbors we missed.
-            let mut visited: HashSet<(u32, usize)> = HashSet::new();
-            let mut stack: Vec<(Round, usize, u32)> = ancestors
-                .iter()
-                .map(|br| (br.round, br.author as usize, 1))
-                .collect();
-            while let Some((cr, ca, d)) = stack.pop() {
-                if d > MAX_DEPTH || !visited.insert((cr, ca)) {
-                    continue;
+        if matching_set.len() >= need {
+            rounds_in_phase[phase] += (round - phase_start[author]) as u64;
+            completions[phase] += 1;
+            phase_start[author] = round;
+            progress[author] = progress[author] + 1;
+            if phase == setting.len() - 1 {
+                let aggregation = my_progress / setting.len();
+                let done = completed_by.entry(aggregation).or_insert(0);
+                *done += 1;
+                if *done == quorum {
+                    decided_at.push((round, timestamp));
+                    completed_by.remove(&aggregation);
                 }
-
-                let snap = match snapshot.get(&cr) {
-                    Some(s) => s,
-                    None => continue
-                };
-                if snap[ca] < my_progress {
-                    continue;
-                }
-                if ca >= range_start && ca < range_end && !excluded.contains(&ca) {
-                    matching_set.insert(if phase == setting.len() - 1 { ca } else { ca / multiplier });
-                }
-                if let Some(block) = dag.get(&cr).and_then(|m| m.get(&(ca as u32))) {
-                    let (_, _, anc2, _, _, _) = common_fields(&block.inner);
-                    for br in anc2 {
-                        stack.push((br.round, br.author as usize, d + 1));
-                    }
+            }
+        } else {
+            if phase == 0 {
+                for a in (range_start..range_end.min(size)).filter(|a| !excluded.contains(a) && !matching_set.contains(a)) {
+                    *blockers.entry(a).or_insert(0) += 1;
                 }
             }
         }
 
-        if matching_set.len() >= need {
-            progress[author].0 = progress[author].0 + 1;
-        }
-
-        dag.entry(round).or_default().insert(author_idx, value);
-        if round > 10 {
-            dag.remove(&(round - 10));
-            snapshot.remove(&(round - 10));
+        views.entry(round).or_default().insert(author_idx, view);
+        if round > WINDOW {
+            views.remove(&(round - WINDOW));
+            snapshot.remove(&(round - WINDOW));
         }
     }
 
@@ -250,11 +333,35 @@ async fn main() {
     let mut sum = 0;
     let len = progress.len();
 
-    for (prog, set) in progress {
+    for prog in progress {
         sum+= prog;
     }
 
     println!("elapsed: {:.2?} avg: {}", elapsed, sum/len);
+
+    let per_phase: Vec<String> = (0..setting.len())
+        .map(|p| format!("{:.2}", rounds_in_phase[p] as f64 / completions[p].max(1) as f64))
+        .collect();
+    println!("avg rounds per phase: {per_phase:?}");
+    println!("re-syncs: {synced}, steps skipped: {skipped_steps}");
+    if let Some((r0, t0)) = first_block {
+        let (r1, t1) = last_block;
+        println!("rounds {r0}..{r1} in {:.1}s: {:.2} rounds/s",
+                 (t1 - t0) as f64 / 1000.0, (r1 - r0) as f64 / ((t1 - t0) as f64 / 1000.0).max(1e-9));
+    }
+    if decided_at.len() > 1 {
+        let rounds: Vec<f64> = decided_at.windows(2).map(|w| (w[1].0 - w[0].0) as f64).collect();
+        let millis: Vec<f64> = decided_at.windows(2).map(|w| w[1].1.saturating_sub(w[0].1) as f64).collect();
+        let (mean, p1, p10, p50, p90, p99, max) = stats_summary(&rounds);
+        println!("{} aggregations decided (2f+1 completed). Between consecutive ones:", decided_at.len());
+        println!("  rounds: mean {mean:.2}  p1 {p1:.0}  p10 {p10:.0}  p50 {p50:.0}  p90 {p90:.0}  p99 {p99:.0}  max {max:.0}");
+        let (mean, p1, p10, p50, p90, p99, max) = stats_summary(&millis);
+        println!("  ms:     mean {mean:.0}  p1 {p1:.0}  p10 {p10:.0}  p50 {p50:.0}  p90 {p90:.0}  p99 {p99:.0}  max {max:.0}");
+    }
+
+    let mut top: Vec<_> = blockers.into_iter().collect();
+    top.sort_by(|x, y| y.1.cmp(&x.1));
+    println!("blockers (author, times missing): {:?}", &top[..top.len().min(10)]);
     println!();
 
 

@@ -2,7 +2,7 @@
 
 This repository contains the code for our paper "Argiope: Scalable and Accountable Robust Aggregation for Federated Learning without a Trusted Aggregator" (under anonymous review).
 
-Argiope runs a robust aggregation rule (Krum, Multi-Krum, NNM with trimmed mean) over a random tree of participants instead of over all N updates at once. The code here covers the resilience computation, the aggregation speed benchmark and the CIFAR-10 backdoor experiments. The tree is simulated locally and sequentially. The distributed protocol (consensus, random beacon, signatures) and the Sui latency replay are not part of this release. `sui_analysis/` is a separate Rust tool that reads a Sui (Mysticeti) consensus database and computes per-block size and reference overhead statistics for the Sui case study; it needs that database and is independent of the Python code.
+Argiope runs a robust aggregation rule (Krum, Multi-Krum, NNM with trimmed mean) over a random tree of participants instead of over all N updates at once. The code here covers the resilience computation, the aggregation speed benchmark and the CIFAR-10 backdoor experiments. The tree is simulated locally and sequentially. The distributed protocol itself (consensus, random beacon, signatures) is not part of this release. `sui_analysis/` is a separate Rust script for the Sui case study: it replays the aggregation schedule on the blocks and commits recorded in a real Sui (Mysticeti) consensus database and measures how long aggregations take to complete. Running it requires the full database, which is over 280 GB and too large to share, so the script is included for reference only. It is independent of the Python code.
 
 ## Installation
 
